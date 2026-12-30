@@ -1,260 +1,47 @@
-# Conti Ransomware Investigation – Incident Response Case Study
+# Incident report: ransomware on an Exchange server
 
-> Portfolio project based on a lab environment. This report documents the investigation methodology, Splunk queries, findings, evidence placeholders, MITRE ATT&CK mappings, and conclusions. Replace each **Figure** placeholder with the corresponding screenshots.
+[Overview](README.md)
 
-# Table of Contents
+> Written as practice for a TryHackMe training lab. This is not a real incident.
 
-1. Introduction
-2. Investigation Workflow
-3. Question 1 – Identify Ransomware Location
-4. Question 2 – Identify Sysmon Event ID
-5. Question 3 – Extract Malware MD5
-6. Question 4 – Identify File Created in Multiple Locations
-7. Question 5 – Identify User Creation Command
-8. Question 6 – Investigate Process Migration
-9. Question 7 – Identify Credential Access Target
-10. Question 8 – Identify Web Shell
-11. Question 9 – Identify Web Shell Execution Command
-12. Question 10 – Threat Intelligence (CVEs)
-13. IOC Summary
-14. MITRE ATT&CK Mapping
-15. Lessons Learned
-16. Conclusion
+| | |
+|---|---|
+| **Severity** | Critical |
+| **Verdict** | True positive |
+| **Host** | `WIN-AOQKG2AS2Q7`, Exchange server, `bellybear.local` |
+| **Activity window** | 8 September 2021, 19:52 to 20:08 UTC |
+| **Decision** | Escalate to incident response |
 
----
+## Summary
 
-# Investigation Workflow
-
-- Analyze Sysmon events.
-- Correlate with Windows Security logs.
-- Pivot into IIS logs.
-- Extract Indicators of Compromise (IOCs).
-- Map attacker behavior to MITRE ATT&CK.
-
----
-
-# Question 1 – Identify the Location of the Ransomware
-
-## Objective
-Identify the executable responsible for creating the ransom notes.
-
-## Splunk Query
-```spl
-index=* EventCode=11 TargetFilename="*.txt"
-```
-
-## Investigation
-Review Sysmon Event ID 11 file creation events and inspect the Image field.
+Staff could not log in to Outlook, and ransom notes were found on the Exchange server. An attacker was using a web shell and running commands as SYSTEM. They injected code into a trusted Windows process, accessed LSASS, created an administrator account with remote desktop access, and ran ransomware.
 
 ## Evidence
-Figure 1 – Initial Incident
-Figure 2 – Splunk Search
-Figure 3 – Suspicious Process
 
-## Answer
-`C:\Users\Administrator\Documents\cmd.exe`
+- **Web shell:** four POST requests to an unknown `.aspx` file under `/owa/auth/`.
+- **Command from the web server:** `attrib.exe` run as SYSTEM from the IIS folder.
+- **Injection:** PowerShell into a WMI process, then that process into LSASS 78 seconds later.
+- **Backdoor account:** created and added to Administrators and Remote Desktop Users.
+- **Ransomware:** 18 text files written by a program in a user's folder.
 
-## Why?
-Executable created multiple ransom notes from an abnormal user directory.
+Exact times are in the [timeline](Timeline.md).
 
----
+## Impact
 
-# Question 2 – Sysmon Event ID
+- Email is unavailable.
+- Files on the server are likely encrypted.
+- Credentials used on the server should be treated as stolen.
 
-## Answer
-`11`
+## Not known
 
-## Why?
-Sysmon Event ID 11 records file creation events.
+- How the attacker got in.
+- Whether other hosts were reached.
+- Whether data was copied out. The ransom note claims it was, but the logs I reviewed do not show it.
 
----
+## Recommended actions
 
-# Question 3 – Malware MD5
-
-## Splunk Query
-```spl
-index=* Image="C:\Users\Administrator\Documents\cmd.exe" MD5
-```
-
-## Investigation
-Pivot from the ransomware binary and inspect the Hashes field.
-
-## Evidence
-Figure – Hash field
-
-## Answer
-`290c7dfb01e50cea9e19da81a781af2c`
-
-## Analyst Note
-The sample can be validated in VirusTotal.
-
----
-
-# Question 4 – File Saved to Multiple Locations
-
-## Splunk Query
-```spl
-index=* EventCode=11
-| stats count by TargetFilename
-| sort -count
-```
-
-## Answer
-`readme.txt`
-
-## Why?
-The ransom note appeared in multiple folders.
-
----
-
-# Question 5 – Command Used to Create a User
-
-## Step 1
-```spl
-index=* EventCode=4720 host="WIN-AOQKG2AS2Q7"
-```
-
-## Step 2
-```spl
-index=* host="WIN-AOQKG2AS2Q7" CommandLine="*net*"
-```
-
-## Answer
-```cmd
-net user /add securityninja hardToHack123$
-```
-
-Additional attacker activity:
-```cmd
-net localgroup administrators securityninja /add
-net localgroup "Remote Desktop Users" securityninja /add
-```
-
-MITRE:
-- T1136.001
-- T1098
-
----
-
-# Question 6 – Process Migration
-
-## Splunk Query
-```spl
-index=* EventCode=8 host="WIN-AOQKG2AS2Q7"
-```
-
-## Findings
-
-SourceImage
-
-`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`
-
-TargetImage
-
-`C:\Windows\System32\wbem\unsecapp.exe`
-
-MITRE:
-- T1055
-- T1059.001
-
----
-
-# Question 7 – Credential Access
-
-## Splunk Query
-```spl
-index=* EventCode=8 host="WIN-AOQKG2AS2Q7"
-```
-
-## Answer
-
-`C:\Windows\System32\lsass.exe`
-
-MITRE:
-- T1003.001
-
----
-
-# Question 8 – Web Shell
-
-## Splunk Query
-```spl
-index=* POST "*.aspx"
-```
-
-## Findings
-
-Suspicious URI:
-
-`/owa/auth/i3gfPctK1c2x.aspx`
-
-## Answer
-
-`i3gfPctK1c2x.aspx`
-
-MITRE:
-- T1505.003
-- T1190
-
----
-
-# Question 9 – Web Shell Execution
-
-## Splunk Query
-```spl
-index=* CommandLine="*i3gfPctK1c2x.aspx*"
-```
-
-## Answer
-
-```cmd
-attrib.exe -r \\win-aoqkg2as2q7.bellybear.local\C$\Program Files\Microsoft\Exchange Server\V15\FrontEnd\HttpProxy\owa\auth\i3gfPctK1c2x.aspx
-```
-
----
-
-# Question 10 – Threat Intelligence
-
-## CVEs
-
-- CVE-2020-0796
-- CVE-2018-13374
-- CVE-2018-13379
-
-## Note
-These CVEs were identified using external threat intelligence rather than local logs.
-
----
-
-# IOC Summary
-
-| Type | Value |
-|------|-------|
-| Malware | C:\Users\Administrator\Documents\cmd.exe |
-| MD5 | 290c7dfb01e50cea9e19da81a781af2c |
-| Web Shell | i3gfPctK1c2x.aspx |
-| Ransom Note | readme.txt |
-| User | securityninja |
-| Target Process | lsass.exe |
-| Injected Process | unsecapp.exe |
-
-# MITRE ATT&CK
-
-- T1190
-- T1505.003
-- T1055
-- T1059.001
-- T1003.001
-- T1136.001
-- T1098
-
-# Lessons Learned
-
-- Correlate multiple log sources.
-- Validate indicators before concluding.
-- Pivot between Sysmon, Security, and IIS logs.
-- Document evidence for every finding.
-
-# Conclusion
-
-This repository demonstrates an end-to-end investigation of a simulated Conti ransomware intrusion using Splunk, Sysmon, Windows Security logs, IIS logs, and threat intelligence. The focus is on investigation methodology rather than simply presenting challenge answers.
+1. Isolate the server and keep it powered on for memory collection.
+2. Disable the attacker's account and block the client IPs seen on the web shell.
+3. Reset credentials, starting with administrators and service accounts.
+4. Search all servers for the same indicators and behaviour.
+5. Rebuild from a backup made before the web shell appeared.

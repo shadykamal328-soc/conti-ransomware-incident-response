@@ -1,322 +1,95 @@
-<div align="center">
+# Conti Ransomware Investigation (TryHackMe lab)
 
-# 🔴 Conti Ransomware — Enterprise Incident Response Case Study
+A Splunk investigation of a ransomware attack on a Microsoft Exchange server, using Sysmon, Windows Security and IIS logs.
 
-**A complete Digital Forensics & Incident Response (DFIR) investigation of a Conti ransomware intrusion,  
-conducted using Splunk, Sysmon, Windows Security logs, and IIS logs.**
+> **This is a training lab, not a real incident.** The data comes from the TryHackMe room [Conti](https://tryhackme.com/room/contiransomwarehgh) (medium). The pages in [`Questions/`](Questions/) explain how I worked each step and leave out the room's answers: lab values appear as placeholders such as `<web-shell>.aspx`.
 
----
-
-[![DFIR](https://img.shields.io/badge/Category-DFIR-red?style=for-the-badge&logo=security&logoColor=white)](.)
-[![Splunk](https://img.shields.io/badge/Tool-Splunk-green?style=for-the-badge&logo=splunk&logoColor=white)](.)
-[![Sysmon](https://img.shields.io/badge/Log_Source-Sysmon-blue?style=for-the-badge&logo=windows&logoColor=white)](.)
-[![MITRE ATT&CK](https://img.shields.io/badge/Framework-MITRE%20ATT%26CK-orange?style=for-the-badge)](.)
-[![Status](https://img.shields.io/badge/Status-Contained-brightgreen?style=for-the-badge)](.)
-[![Ransomware](https://img.shields.io/badge/Threat-Conti%20Ransomware-critical?style=for-the-badge)](.)
-
-</div>
-
----
-
-## 📋 Table of Contents
-
-| # | Section |
-|---|---------|
-| 1 | [Project Overview](#-project-overview) |
-| 2 | [Investigation Scope](#-investigation-scope) |
-| 3 | [Objectives](#-objectives) |
-| 4 | [Tools & Data Sources](#-tools--data-sources) |
-| 5 | [Investigation Workflow](#-investigation-workflow) |
-| 6 | [Attack Timeline](#-attack-timeline) |
-| 7 | [IOC Summary](#-ioc-summary) |
-| 8 | [MITRE ATT&CK Summary](#-mitre-attck-summary) |
-| 9 | [Detection Summary](#-detection-summary) |
-| 10 | [Lessons Learned](#-lessons-learned) |
-| 11 | [Repository Structure](#-repository-structure) |
-| 12 | [Investigation Questions](#-investigation-questions) |
-| 13 | [References](#-references) |
-
----
-
-## 🔍 Project Overview
-
-This repository documents a complete, end-to-end Digital Forensics & Incident Response (DFIR) investigation of a **Conti ransomware** intrusion against an enterprise Windows environment. The investigation focuses on rigorous methodology — correlating multiple log sources, pivoting between evidence, extracting Indicators of Compromise (IOCs), and mapping all attacker behaviors to the **MITRE ATT&CK** framework.
-
-> [!IMPORTANT]
-> The investigation was performed using **Splunk** as the primary SIEM, with data ingested from **Sysmon**, **Windows Security Event Logs**, and **IIS logs**. Every finding is evidence-backed and reproducible.
-
-**Threat Actor Profile:**  
-Conti is a sophisticated ransomware-as-a-service (RaaS) group known for exploiting internet-facing vulnerabilities (particularly Microsoft Exchange), deploying web shells for persistence, conducting hands-on-keyboard post-exploitation, and encrypting victim data while threatening to publish exfiltrated information.
-
-**Affected Host:** `WIN-AOQKG2AS2Q7` (Exchange Server)  
-**Domain:** `bellybear.local`  
-**Ransomware Binary:** `C:\Users\Administrator\Documents\cmd.exe`  
-**Ransom Note:** `readme.txt` (dropped in multiple directories)
-
----
-
-## 🎯 Investigation Scope
-
-| Scope Item | Detail |
-|-----------|--------|
-| **Affected System** | `WIN-AOQKG2AS2Q7` |
-| **Domain** | `bellybear.local` |
-| **Attack Vector** | Internet-facing Microsoft Exchange Server |
-| **Log Sources** | Sysmon, Windows Security, IIS |
+| | |
+|---|---|
+| **Role** | SOC analyst, working alone |
 | **SIEM** | Splunk |
-| **Threat Family** | Conti Ransomware |
-| **Investigation Period** | Full intrusion lifecycle — initial access through encryption |
-| **CVEs Exploited** | CVE-2020-0796, CVE-2018-13374, CVE-2018-13379 |
+| **Log sources** | Sysmon, Windows Security, IIS |
+| **Affected host** | `WIN-AOQKG2AS2Q7` (Exchange server, domain `bellybear.local`) |
+| **Starting point** | Staff cannot log in to Outlook, and strange text files appear on the server |
+| **Outcome** | Attack traced from a web shell to the ransom notes |
+
+## What happened
+
+The attacker had a web shell in the Exchange login folder. From there they ran commands as SYSTEM, injected code into a trusted Windows process, reached LSASS, created an administrator account with remote desktop access, and ran ransomware disguised as a Windows program.
+
+All of the steps below took place in about 17 minutes on 8 September 2021.
+
+| Time (UTC) | Event | Log source | ATT&CK | Page |
+|---|---|---|---|---|
+| 19:52:09 | `attrib.exe` clears the read-only flag on the web shell | Sysmon | T1505.003, T1222.001 | [Q08](Questions/Q08.md), [Q09](Questions/Q09.md) |
+| 19:54:12 | PowerShell starts a thread inside a trusted WMI process | Sysmon 8 | T1059.001, T1055 | [Q06](Questions/Q06.md) |
+| 19:55:30 | The injected process starts a thread inside LSASS | Sysmon 8 | T1003.001 | [Q07](Questions/Q07.md) |
+| 20:04:10 | New local account, then added to Administrators and Remote Desktop Users | Security 4720, Sysmon | T1136.001, T1098 | [Q05](Questions/Q05.md) |
+| 20:08:34 | Latest of 18 text files written by the ransomware | Sysmon 11 | T1036.005, T1486 | [Q01](Questions/Q01.md), [Q04](Questions/Q04.md) |
+
+Times are converted to UTC to match the IIS logs.
+
+## How I worked it
+
+1. Started from the visible damage, the ransom notes, and found the process that wrote them.
+2. Took that program's hash for a threat intelligence lookup.
+3. Checked for new accounts and the commands that created them.
+4. Looked for one process starting threads inside another, which exposed the injection and the LSASS access.
+5. Searched the IIS logs for POST requests to unfamiliar `.aspx` pages and found the web shell.
+6. Searched command lines for the web shell's name to see what was done to it.
+
+## Investigation pages
+
+| Page | Topic |
+|---|---|
+| [Q01](Questions/Q01.md) | Finding the ransomware on disk |
+| [Q02](Questions/Q02.md) | Choosing the right Sysmon event |
+| [Q03](Questions/Q03.md) | Extracting the file hash |
+| [Q04](Questions/Q04.md) | Finding the ransom note |
+| [Q05](Questions/Q05.md) | The backdoor account |
+| [Q06](Questions/Q06.md) | Process injection |
+| [Q07](Questions/Q07.md) | Credential access through LSASS |
+| [Q08](Questions/Q08.md) | Finding the web shell |
+| [Q09](Questions/Q09.md) | The command run against the web shell |
+| [Q10](Questions/Q10.md) | Researching Conti's known CVEs |
+
+## Detection ideas
+
+| Behaviour | Where to look |
+|---|---|
+| A Windows program name running from a user's folder | Sysmon 1 |
+| The same new file name appearing in many folders | Sysmon 11 |
+| PowerShell starting a thread in another process | Sysmon 8 |
+| An unexpected process touching LSASS | Sysmon 8 and 10 |
+| New local account added to Administrators within minutes | Security 4720 and 4732 |
+| POST requests to an unknown `.aspx` file under `/owa/auth/` | IIS |
+
+More in [Detection-Opportunities.md](Detection-Opportunities.md).
+
+## Limits of the evidence
+
+- **Initial access is not proven.** The logs show the web shell in use, not the exploit that put it there. The CVEs in Q10 come from public reporting on Conti, not from this host.
+- **Credential theft is likely, not confirmed.** The logs show a thread started in LSASS, not what was read.
+- **Lateral movement was not investigated.** The data covers one host.
+
+## Lessons learned
+
+- Start from the damage and work backwards. Each finding gave the next search term.
+- Check the path, not only the name. The ransomware used the name of a real Windows program.
+- One log source is not enough. Sysmon showed the processes, but the web shell only stood out in the IIS logs.
+- Separate what the logs prove from what threat intelligence suggests.
+
+## Other files
+
+[Incident report](Conti_Ransomware_Incident_Report.md) · [Timeline](Timeline.md) · [Attack chain](Attack-Chain.md) · [ATT&CK mapping](MITRE-ATTACK.md) · [IOCs](IOC.md) · [Splunk queries](Splunk-Queries.md) · [Lessons learned](Lessons-Learned.md)
+
+## References
+
+- [TryHackMe: Conti](https://tryhackme.com/room/contiransomwarehgh)
+- [CISA advisory AA21-265A: Conti Ransomware](https://www.cisa.gov/news-events/alerts/2021/09/22/conti-ransomware)
+- [MITRE ATT&CK: Conti](https://attack.mitre.org/software/S0575/)
+- [Sysmon documentation](https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon)
 
 ---
 
-## 🎯 Objectives
-
-- [ ] Identify the ransomware binary and its location on disk
-- [ ] Determine which Sysmon event captured the ransomware activity
-- [ ] Extract the malware MD5 hash for threat intelligence correlation
-- [ ] Identify the ransom note filename and its propagation method
-- [ ] Recover the exact command used to create a backdoor local account
-- [ ] Trace process injection from PowerShell into a system process
-- [ ] Identify the credential access target process
-- [ ] Discover the web shell planted on the Exchange server
-- [ ] Recover the command used to modify web shell attributes
-- [ ] Map all vulnerability exploitation to CVE identifiers
-
----
-
-## 🛠 Tools & Data Sources
-
-<details>
-<summary><strong>Click to expand — Tools & Technologies</strong></summary>
-
-### SIEM & Log Analysis
-| Tool | Purpose |
-|------|---------|
-| **Splunk** | Primary SIEM for log aggregation, searching, and correlation |
-| **Sysmon** | Kernel-level telemetry — file creation, process injection, network connections |
-| **Windows Security Event Log** | Account creation (Event 4720), logon events |
-| **IIS Logs** | Web shell access via HTTP POST requests |
-
-### Threat Intelligence
-| Resource | Purpose |
-|---------|---------|
-| **VirusTotal** | Hash reputation and malware family confirmation |
-| **MITRE ATT&CK** | Behavioral mapping and technique identification |
-| **CVE Database (NVD)** | Vulnerability identification and scoring |
-
-### Forensic Techniques
-| Technique | Applied To |
-|----------|-----------|
-| File creation monitoring | Ransom note propagation (Sysmon EID 11) |
-| Process injection detection | PowerShell → unsecapp.exe (Sysmon EID 8) |
-| Credential access detection | LSASS targeting (Sysmon EID 8) |
-| Web shell detection | IIS POST logs → aspx file |
-| Account creation forensics | Windows Security EID 4720 |
-
-</details>
-
----
-
-## 🔄 Investigation Workflow
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                  INVESTIGATION WORKFLOW                      │
-├─────────────────────────────────────────────────────────────┤
-│                                                              │
-│  1. INITIAL TRIAGE                                           │
-│     └─ Sysmon Event ID 11 → ransom note file creation        │
-│                                                              │
-│  2. BINARY IDENTIFICATION                                    │
-│     └─ Pivot to Image field → cmd.exe in Documents/          │
-│                                                              │
-│  3. HASH EXTRACTION                                          │
-│     └─ Splunk Hashes field → MD5 correlation in VirusTotal   │
-│                                                              │
-│  4. PERSISTENCE & LATERAL MOVEMENT                           │
-│     └─ Event 4720 → net user creation → RDP group add         │
-│                                                              │
-│  5. PROCESS INJECTION                                        │
-│     └─ Sysmon Event ID 8 → PowerShell → unsecapp.exe         │
-│                                                              │
-│  6. CREDENTIAL ACCESS                                        │
-│     └─ LSASS targeted via CreateRemoteThread                  │
-│                                                              │
-│  7. INITIAL ACCESS RECONSTRUCTION                            │
-│     └─ IIS POST logs → web shell → Exchange OWA path         │
-│                                                              │
-│  8. THREAT INTELLIGENCE                                      │
-│     └─ CVE mapping → Exchange server exploitation            │
-│                                                              │
-└─────────────────────────────────────────────────────────────┘
-```
-
----
-
-## ⏱ Attack Timeline
-
-> Full detailed timeline: [Timeline.md](Timeline.md)
-
-| Phase | Activity | Key Evidence |
-|-------|----------|-------------|
-| **Initial Access** | Exploit internet-facing Exchange Server via CVE-2018-13379 / CVE-2018-13374 | IIS POST logs to `/owa/auth/i3gfPctK1c2x.aspx` |
-| **Web Shell Deployment** | Drop `i3gfPctK1c2x.aspx` under Exchange OWA auth path | Sysmon EID 11 — aspx file creation |
-| **Web Shell Modification** | `attrib.exe -r` to modify web shell attributes | Process CommandLine logs |
-| **Execution** | PowerShell used as primary execution engine | Sysmon EID 8 — SourceImage powershell.exe |
-| **Process Injection** | PowerShell injects into `unsecapp.exe` | Sysmon EID 8 — CreateRemoteThread |
-| **Credential Access** | LSASS memory targeted for credential dumping | Sysmon EID 8 — TargetImage lsass.exe |
-| **Persistence** | Local account `securityninja` created and added to Administrators + RDP | Windows Security EID 4720 |
-| **Impact** | `cmd.exe` (ransomware) drops `readme.txt` ransom notes across directories | Sysmon EID 11 — TargetFilename readme.txt |
-
----
-
-## 🚨 IOC Summary
-
-> Full IOC tables: [IOC.md](IOC.md)
-
-| Category | Indicator | Description |
-|----------|-----------|-------------|
-| **File — Ransomware** | `C:\Users\Administrator\Documents\cmd.exe` | Ransomware binary masquerading as cmd.exe |
-| **Hash — MD5** | `290c7dfb01e50cea9e19da81a781af2c` | MD5 hash of ransomware binary |
-| **File — Ransom Note** | `readme.txt` | Ransom note dropped across multiple directories |
-| **Web Shell** | `i3gfPctK1c2x.aspx` | ASPX web shell deployed in Exchange OWA auth path |
-| **Web Shell URI** | `/owa/auth/i3gfPctK1c2x.aspx` | Full URI path of the deployed web shell |
-| **User Account** | `securityninja` | Backdoor local account created by attacker |
-| **Process — Source** | `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` | Process injection source |
-| **Process — Target** | `C:\Windows\System32\wbem\unsecapp.exe` | Process injection target |
-| **Process — Credential** | `C:\Windows\System32\lsass.exe` | Credential dumping target |
-
----
-
-## 🛡 MITRE ATT&CK Summary
-
-> Full mapping table: [MITRE-ATTACK.md](MITRE-ATTACK.md)
-
-| Technique ID | Name | Tactic |
-|-------------|------|--------|
-| [T1190](https://attack.mitre.org/techniques/T1190/) | Exploit Public-Facing Application | Initial Access |
-| [T1505.003](https://attack.mitre.org/techniques/T1505/003/) | Web Shell | Persistence |
-| [T1059.001](https://attack.mitre.org/techniques/T1059/001/) | PowerShell | Execution |
-| [T1055](https://attack.mitre.org/techniques/T1055/) | Process Injection | Defense Evasion / Privilege Escalation |
-| [T1003.001](https://attack.mitre.org/techniques/T1003/001/) | LSASS Memory | Credential Access |
-| [T1136.001](https://attack.mitre.org/techniques/T1136/001/) | Create Local Account | Persistence |
-| [T1098](https://attack.mitre.org/techniques/T1098/) | Account Manipulation | Persistence |
-
----
-
-## 🔎 Detection Summary
-
-> Full detection rules and opportunities: [Detection-Opportunities.md](Detection-Opportunities.md)
-
-| Detection | Method | Log Source |
-|-----------|--------|-----------|
-| Ransomware binary in user directory | Sysmon EID 11 — `.txt` files from non-standard executable path | Sysmon |
-| Web shell POST activity | IIS log filter — `POST *.aspx` | IIS |
-| Process injection | Sysmon EID 8 — CreateRemoteThread from PowerShell | Sysmon |
-| LSASS access | Sysmon EID 8 — TargetImage lsass.exe | Sysmon |
-| Backdoor account creation | Windows Security EID 4720 | Windows Security |
-| Privilege escalation | `net localgroup administrators` command | Process/CommandLine |
-
----
-
-## 📚 Lessons Learned
-
-> Full lessons learned: [Lessons-Learned.md](Lessons-Learned.md)
-
-1. **Patch internet-facing applications promptly** — CVE-2018-13374, CVE-2018-13379, and CVE-2020-0796 enabled initial access.
-2. **Monitor for web shells in Exchange OWA paths** — ASPX files written to auth directories are a critical indicator.
-3. **Alert on executables in user document directories** — `cmd.exe` in `C:\Users\...\Documents\` is anomalous.
-4. **Correlate multiple log sources** — Sysmon alone missed the full picture; IIS logs were essential for reconstructing initial access.
-5. **Pivot between evidence** — Each finding led to the next; process injection findings led to credential access discovery.
-6. **Validate hashes against threat intelligence** — MD5 `290c7dfb01e50cea9e19da81a781af2c` confirms Conti affiliation.
-
----
-
-## 📁 Repository Structure
-
-```
-Conti-Ransomware-Incident-Response/
-│
-├── README.md                    ← This file — Executive overview
-├── IOC.md                       ← Full IOC tables (files, hashes, users, commands)
-├── Timeline.md                  ← Chronological attack timeline with MITRE mapping
-├── MITRE-ATTACK.md              ← Full MITRE ATT&CK technique mapping
-├── Splunk-Queries.md            ← All Splunk SPL queries used in investigation
-├── Attack-Chain.md              ← Mermaid attack chain diagram
-├── Detection-Opportunities.md   ← Detection rules and alerting strategies
-├── Lessons-Learned.md           ← Post-incident lessons and recommendations
-│
-├── Questions/
-│   ├── Q01.md                   ← Ransomware binary location
-│   ├── Q02.md                   ← Sysmon Event ID identification
-│   ├── Q03.md                   ← Malware MD5 hash extraction
-│   ├── Q04.md                   ← Ransom note propagation
-│   ├── Q05.md                   ← Backdoor account creation
-│   ├── Q06.md                   ← Process injection analysis
-│   ├── Q07.md                   ← Credential access (LSASS)
-│   ├── Q08.md                   ← Web shell identification
-│   ├── Q09.md                   ← Web shell execution command
-│   └── Q10.md                   ← Threat intelligence — CVEs
-│
-└── images/
-    ├── q01/                     ← Screenshots for Q1 investigation
-    ├── q02/                     ← Screenshots for Q2 investigation
-    ├── q03/                     ← Screenshots for Q3 investigation
-    ├── q04/                     ← Screenshots for Q4 investigation
-    ├── q05/                     ← Screenshots for Q5 investigation
-    ├── q06/                     ← Screenshots for Q6 investigation
-    ├── q07/                     ← Screenshots for Q7 investigation
-    ├── q08/                     ← Screenshots for Q8 investigation
-    ├── q09/                     ← Screenshots for Q9 investigation
-    └── architecture/            ← Architecture and attack chain diagrams
-```
-
----
-
-## 🔎 Investigation Questions
-
-| # | Question | Key Finding |
-|---|---------|------------|
-| [Q01](Questions/Q01.md) | Ransomware binary location | `C:\Users\Administrator\Documents\cmd.exe` |
-| [Q02](Questions/Q02.md) | Sysmon Event ID for file creation | Event ID `11` |
-| [Q03](Questions/Q03.md) | Malware MD5 hash | `290c7dfb01e50cea9e19da81a781af2c` |
-| [Q04](Questions/Q04.md) | File dropped in multiple locations | `readme.txt` |
-| [Q05](Questions/Q05.md) | User creation command | `net user /add securityninja hardToHack123$` |
-| [Q06](Questions/Q06.md) | Process injection target | `C:\Windows\System32\wbem\unsecapp.exe` |
-| [Q07](Questions/Q07.md) | Credential access target | `C:\Windows\System32\lsass.exe` |
-| [Q08](Questions/Q08.md) | Web shell filename | `i3gfPctK1c2x.aspx` |
-| [Q09](Questions/Q09.md) | Web shell execution command | `attrib.exe -r \\win-aoqkg2as2q7.bellybear.local\C$\...` |
-| [Q10](Questions/Q10.md) | CVEs exploited | CVE-2020-0796, CVE-2018-13374, CVE-2018-13379 |
-
----
-
-## 📖 References
-
-| Resource | Link |
-|---------|------|
-| MITRE ATT&CK — Conti | https://attack.mitre.org/software/S0575/ |
-| CVE-2020-0796 (SMBGhost) | https://nvd.nist.gov/vuln/detail/CVE-2020-0796 |
-| CVE-2018-13374 (Fortinet) | https://nvd.nist.gov/vuln/detail/CVE-2018-13374 |
-| CVE-2018-13379 (Fortinet VPN) | https://nvd.nist.gov/vuln/detail/CVE-2018-13379 |
-| Sysmon Event ID Reference | https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon |
-| Conti Ransomware CISA Advisory | https://www.cisa.gov/news-events/cybersecurity-advisories/aa21-265a |
-| VirusTotal | https://www.virustotal.com/ |
-| Splunk SPL Documentation | https://docs.splunk.com/Documentation/Splunk/latest/SearchReference |
-
----
-
-<div align="center">
-
----
-
-**Conti Ransomware — Incident Response Case Study**  
-*Methodology · Evidence · MITRE ATT&CK · Detection*
-
-[![DFIR](https://img.shields.io/badge/Discipline-Digital%20Forensics%20%26%20Incident%20Response-red?style=flat-square)](.)
-[![Splunk](https://img.shields.io/badge/SIEM-Splunk-green?style=flat-square)](.)
-[![ATT&CK](https://img.shields.io/badge/Framework-MITRE%20ATT%26CK-orange?style=flat-square)](.)
-
-*Treat every alert as a potential breach. Investigate with evidence. Document everything.*
-
-</div>
+Shady Kamal, SOC Analyst (Tier 1), Cairo · [Portfolio](https://shadykamal328-soc.github.io/) · [LinkedIn](https://www.linkedin.com/in/shady-kamal-19682a25b)
